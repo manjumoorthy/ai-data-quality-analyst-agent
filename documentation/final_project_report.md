@@ -99,7 +99,7 @@ Analysis was performed on the 29,709 retained records.
 | Zero amounts | 118 |
 | Negative amounts | 59 |
 | Total invalid amount records | 265 |
-| **Total valid transaction amount** | **$12,389,816.31** |
+| **Total transaction amount** | **$12,389,816.31** |
 
 ### Transaction type breakdown
 

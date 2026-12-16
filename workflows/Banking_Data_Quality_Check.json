@@ -1,0 +1,294 @@
+{
+  "name": "Banking_Data_Quality_Check",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2096,
+        208
+      ],
+      "id": "ae726e56-e4c4-43c6-9052-dd40bc7563d5",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "fileSelector": "/home/node/.n8n-files/sample_banking_transactions.csv",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        -1632,
+        208
+      ],
+      "id": "39fa85cf-3117-4cb3-87be-6992844e2d2e",
+      "name": "Read/Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        -1168,
+        208
+      ],
+      "id": "fb713240-c000-4aa9-b130-cb14fafea53c",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Data cleaning - Removed 50 exact duplicate copies, retaining 30,000 records.Conflicting transaction records were flagged for further investigation rather than deleted.\n\nconst records = $input.all().map(item => item.json);\n\n// Group records by transaction ID\nconst groups = {};\n\nfor (const row of records) {\n  const id = String(row.transaction_id || '').trim();\n\n  if (!id) continue;\n\n  if (!groups[id]) {\n    groups[id] = [];\n  }\n\n  groups[id].push(row);\n}\n\nconst cleanedRecords = [];\n\nfor (const [id, rows] of Object.entries(groups)) {\n\n  // Identify different versions of each transaction\n  const signatures = rows.map(row =>\n    JSON.stringify(\n      Object.fromEntries(\n        Object.entries(row).sort(([a], [b]) =>\n          a.localeCompare(b)\n        )\n      )\n    )\n  );\n\n  const uniqueVersions = new Set(signatures);\n\n  // Exclude the entire group if transaction details conflict\n  if (uniqueVersions.size > 1) {\n    continue;\n  }\n\n  // Keep only one copy of an identical transaction\n  cleanedRecords.push({\n    json: rows[0]\n  });\n}\n\n// Validate the cleaned dataset\nconst validation = {\n  total_clean_records: cleanedRecords.length,\n  missing_transaction_ids: cleanedRecords.filter(\n    item => !String(item.json.transaction_id || '').trim()\n  ).length,\n  duplicate_transaction_ids: cleanedRecords.length -\n    new Set(cleanedRecords.map(\n      item => String(item.json.transaction_id || '').trim()\n    )).size\n};\n\nconsole.log('Clean Dataset Validation:', validation);\n\nreturn cleanedRecords;\n\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -416,
+        -272
+      ],
+      "id": "6e6b730f-7950-4019-9bae-3f1ad555d17e",
+      "name": "Cleaned Banking Transactions"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Quarantine identification - Flagged 292 records for further investigation without deleting them.\n\n\nconst records = $input.all().map(item => item.json);\n\n// Group records by transaction ID\nconst groups = {};\n\nfor (const row of records) {\n  const id = String(row.transaction_id || '').trim();\n\n  if (!id) continue;\n\n  if (!groups[id]) {\n    groups[id] = [];\n  }\n\n  groups[id].push(row);\n}\n\nconst quarantineRecords = [];\n\nfor (const [id, rows] of Object.entries(groups)) {\n\n  // Compare complete transaction records\n  const signatures = rows.map(row =>\n    JSON.stringify(\n      Object.fromEntries(\n        Object.entries(row).sort(([a], [b]) =>\n          a.localeCompare(b)\n        )\n      )\n    )\n  );\n\n  const uniqueVersions = new Set(signatures).size;\n\n  // Include only groups with conflicting records\n  if (uniqueVersions > 1) {\n\n    // Identify which fields differ\n    const fields = [\n      'customer_id',\n      'transaction_date',\n      'transaction_type',\n      'amount',\n      'currency',\n      'merchant',\n      'status'\n    ];\n\n    const conflictingFields = fields.filter(field => {\n      const values = new Set(\n        rows.map(row => String(row[field] ?? '').trim())\n      );\n\n      return values.size > 1;\n    });\n\n    // Add review information to every record\n    for (const row of rows) {\n      quarantineRecords.push({\n        json: {\n          ...row,\n          quarantine_reason: 'Conflicting transaction ID',\n          conflicting_fields: conflictingFields.join(', '),\n          review_status: 'PENDING REVIEW',\n          resolution_decision: 'UNRESOLVED',\n          reviewer_comments: ''\n        }\n      });\n    }\n  }\n}\n\nreturn quarantineRecords;\n\n\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -416,
+        224
+      ],
+      "id": "98ae06b1-f294-4ab7-8f0c-2897943049b0",
+      "name": "Quarantine Dataset"
+    },
+    {
+      "parameters": {
+        "jsCode": "//Data quality validation - Identified missing customer IDs, invalid amounts, invalid dates and duplicate transaction IDs.\n\nconst records = $input.all();\nconst transactionIdCounts = {};\n\nrecords.forEach(item => {\n  const id = String(item.json.transaction_id || '').trim();\n\n  if (id) {\n    transactionIdCounts[id] = (transactionIdCounts[id] || 0) + 1;\n  }\n});\n\nconst duplicateDetails = records\n  .filter(item => {\n    const id = String(item.json.transaction_id || '').trim();\n    return id && transactionIdCounts[id] > 1;\n  })\n  .map(item => ({\n    transaction_id: item.json.transaction_id,\n    occurrence_count: transactionIdCounts[\n      String(item.json.transaction_id).trim()\n    ],\n    customer_id: item.json.customer_id,\n    transaction_date: item.json.transaction_date,\n    amount: item.json.amount,\n    transaction_type: item.json.transaction_type\n  }));\n\nconsole.log(duplicateDetails);\n\nconst results = records.map(item => {\n  const row = item.json;\n  const issues = [];\n  \n  const transactionId = String(row.transaction_id || '').trim();\n\nif (transactionId && transactionIdCounts[transactionId] > 1) {\n  issues.push('Duplicate transaction ID');\n}\n\n  if (!row.customer_id || String(row.customer_id).trim() === '') {\n    issues.push('Missing customer ID');\n  }\n\nconst amount = Number(row.amount);\n\nif (\n  row.amount === null ||\n  row.amount === undefined ||\n  String(row.amount).trim() === ''\n) {\n  issues.push('Missing amount');\n} else if (!Number.isFinite(amount) || amount <= 0) {\n  issues.push('Invalid amount');\n}\n\n const dateValue = String(row.transaction_date || '').trim();\nconst dateParts = dateValue.match(/^(\\d{2})-(\\d{2})-(\\d{4})$/);\n\nlet validDate = false;\n\nif (dateParts) {\n  const day = Number(dateParts[1]);\n  const month = Number(dateParts[2]);\n  const year = Number(dateParts[3]);\n\n  const parsedDate = new Date(Date.UTC(year, month - 1, day));\n\n  validDate =\n    parsedDate.getUTCFullYear() === year &&\n    parsedDate.getUTCMonth() === month - 1 &&\n    parsedDate.getUTCDate() === day;\n}\n\nif (!validDate) {\n  issues.push('Invalid transaction date');\n}\n\n  return {\n    json: {\n      ...row,\n      quality_status: issues.length === 0 ? 'PASS' : 'FAIL',\n      quality_issues: issues\n    }\n  };\n});\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -416,
+        -80
+      ],
+      "id": "38a9960b-980d-4ea2-918b-9f9d899f201b",
+      "name": "Data Quality Checks"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Duplicate investigation - Distinguished exact duplicates, conflicting duplicates and mixed groups.\n\nconst records = $input.all().map(item => item.json);\n\n// Group records by transaction ID\nconst groups = {};\n\nfor (const row of records) {\n  const id = String(row.transaction_id || '').trim();\n\n  if (!id) continue;\n\n  if (!groups[id]) {\n    groups[id] = [];\n  }\n\n  groups[id].push(row);\n}\n\nconst results = [];\n\nfor (const [id, rows] of Object.entries(groups)) {\n\n  if (rows.length <= 1) continue;\n\n  // Create a signature for each complete record\n  const signatures = rows.map(row =>\n    JSON.stringify(\n      Object.fromEntries(\n        Object.entries(row).sort(([a], [b]) => a.localeCompare(b))\n      )\n    )\n  );\n\n  // Count unique versions\n  const uniqueSignatures = new Set(signatures);\n  const uniqueVersions = uniqueSignatures.size;\n\n  // Count exact duplicate copies beyond the first occurrence\n  const exactDuplicateCopies = rows.length - uniqueVersions;\n\n  // Classify the group\n  let classification;\n\n  if (uniqueVersions === 1) {\n    classification = 'Exact Duplicate Only';\n  } else if (exactDuplicateCopies > 0) {\n    classification = 'Mixed: Exact and Conflicting';\n  } else {\n    classification = 'Conflicting Duplicate Only';\n  }\n\n  results.push({\n    json: {\n      transaction_id: id,\n      occurrence_count: rows.length,\n      unique_record_versions: uniqueVersions,\n      exact_duplicate_copies: exactDuplicateCopies,\n      conflicting_versions: uniqueVersions > 1 ? uniqueVersions : 0,\n      duplicate_classification: classification,\n      transaction_details: rows\n    }\n  });\n}\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -416,
+        80
+      ],
+      "id": "66ecb650-c107-4859-bf04-ad61972899e8",
+      "name": "Duplicate Investigation"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final reporting - Generated an overall data-quality summary.\n\n\nconst records = $input.all().map(item => item.json);\n\nconst totalOriginal = records.length;\n\n// Group records by transaction ID\nconst groups = {};\n\nfor (const row of records) {\n  const id = String(row.transaction_id || '').trim();\n\n  if (!id) continue;\n\n  if (!groups[id]) {\n    groups[id] = [];\n  }\n\n  groups[id].push(row);\n}\n\nlet conflictingGroups = 0;\nlet quarantinedRecords = 0;\nlet exactDuplicateCopiesRemoved = 0;\nlet exactDuplicatesInConflictingGroups = 0;\n\nfor (const rows of Object.values(groups)) {\n\n  const signatures = rows.map(row =>\n    JSON.stringify(\n      Object.fromEntries(\n        Object.entries(row).sort(([a], [b]) => a.localeCompare(b))\n      )\n    )\n  );\n\n  const uniqueVersions = new Set(signatures).size;\n\n  if (rows.length > 1 && uniqueVersions > 1) {\n    conflictingGroups++;\n    quarantinedRecords += rows.length;\n    exactDuplicatesInConflictingGroups += rows.length - uniqueVersions;\n  } \n  else if (rows.length > 1 && uniqueVersions === 1) {\n    exactDuplicateCopiesRemoved += rows.length - 1;\n  }\n}\n\nconst cleanRecords =\n  totalOriginal - quarantinedRecords - exactDuplicateCopiesRemoved;\n\nreturn [{\n  json: {\n    total_original_records: totalOriginal,\n    total_unique_transaction_ids: Object.keys(groups).length,\n    conflicting_transaction_id_groups: conflictingGroups,\n    quarantined_records: quarantinedRecords,\n    exact_duplicate_copies_removed: exactDuplicateCopiesRemoved,\n    exact_duplicates_within_quarantined_groups: exactDuplicatesInConflictingGroups,\n    final_clean_records: cleanRecords,\n    final_records_accounted_for:\n      cleanRecords + quarantinedRecords + exactDuplicateCopiesRemoved\n  }\n}];\n\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -416,
+        400
+      ],
+      "id": "ec165bb4-34e6-47b9-a0d4-6ecd32165135",
+      "name": "Final Data Quality Summary"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Identifies field-level differences across duplicate transaction ID groups to quantify conflicts in customer IDs, transaction dates, transaction types, amounts, currencies, merchants, and transaction statuses.\n\nconst groups = $input.all().map(item => item.json);\n\n// Fields to investigate\nconst fields = [\n  'customer_id',\n  'transaction_date',\n  'transaction_type',\n  'amount',\n  'currency',\n  'merchant',\n  'status'\n];\n\nconst summary = {\n  total_duplicate_groups: groups.length,\n  exact_duplicate_only_groups: 0,\n  conflicting_duplicate_only_groups: 0,\n  mixed_groups: 0,\n  total_conflicting_groups: 0\n};\n\n// Initialize field-level counts\nfor (const field of fields) {\n  summary[field + '_conflict_groups'] = 0;\n}\n\nfor (const group of groups) {\n\n  const classification = group.duplicate_classification;\n\n  if (classification === 'Exact Duplicate Only') {\n    summary.exact_duplicate_only_groups++;\n  }\n\n  if (classification === 'Conflicting Duplicate Only') {\n    summary.conflicting_duplicate_only_groups++;\n  }\n\n  if (classification === 'Mixed: Exact and Conflicting') {\n    summary.mixed_groups++;\n  }\n\n  if (\n    classification === 'Conflicting Duplicate Only' ||\n    classification === 'Mixed: Exact and Conflicting'\n  ) {\n    summary.total_conflicting_groups++;\n\n    const rows = group.transaction_details || [];\n\n    for (const field of fields) {\n      const values = new Set(\n        rows.map(row => String(row[field] ?? '').trim())\n      );\n\n      if (values.size > 1) {\n        summary[field + '_conflict_groups']++;\n      }\n    }\n  }\n}\n\nreturn [{ json: summary }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        80
+      ],
+      "id": "c62a876e-76a2-4ffe-adde-37011b68b03e",
+      "name": "Duplicate Summary code node"
+    },
+    {
+      "parameters": {
+        "jsCode": "//Groups conflicting banking transactions by transaction ID, identifies differing fields, and assigns review status and resolution tracking information.\n\n\nconst records = $input.all().map(item => item.json);\n\nconst fields = [\n  'customer_id',\n  'transaction_date',\n  'transaction_type',\n  'amount',\n  'currency',\n  'merchant',\n  'status'\n];\n\nconst reviewGroups = records.filter(row =>\n  row.duplicate_classification === 'Conflicting Duplicate Only' ||\n  row.duplicate_classification === 'Mixed: Exact and Conflicting'\n);\n\nreturn reviewGroups.map(row => {\n  const details = row.transaction_details || [];\n\n  const conflictingFields = fields.filter(field => {\n    const values = new Set(\n      details.map(record => String(record[field] ?? '').trim())\n    );\n    return values.size > 1;\n  });\n\n  return {\n    json: {\n      transaction_id: row.transaction_id,\n      occurrence_count: row.occurrence_count,\n      unique_record_versions: row.unique_record_versions,\n      duplicate_classification: row.duplicate_classification,\n      conflicting_fields: conflictingFields.join(', '),\n\n      review_status: 'PENDING REVIEW',\n      resolution_decision: 'UNRESOLVED',\n      reviewer_name: '',\n      reviewer_comments: '',\n\n      available_decisions: [\n        'KEEP SPECIFIED RECORDS',\n        'CORRECT RECORDS',\n        'REJECT GROUP',\n        'NEEDS MORE INFORMATION'\n      ],\n\n      transaction_details: details\n    }\n  };\n});\n\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        272
+      ],
+      "id": "1bc90367-6ddb-4efd-9c99-6088d9cf7d1e",
+      "name": "Quarantine Review Report"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Loop over input items and add a new field called 'myNewField' to the JSON of each one\n\nconst records = $input.all().map(item => item.json);\n\nconst idCounts = {};\n\nfor (const row of records) {\n  const id = String(row.transaction_id || '').trim();\n\n  if (id) {\n    idCounts[id] = (idCounts[id] || 0) + 1;\n  }\n}\n\nconst duplicateIds = Object.entries(idCounts)\n  .filter(([id, count]) => count > 1);\n\nreturn [{\n  json: {\n    total_cleaned_records: records.length,\n    unique_transaction_ids: Object.keys(idCounts).length,\n    remaining_duplicate_transaction_id_groups: duplicateIds.length,\n    remaining_duplicate_records: duplicateIds.reduce(\n      (total, [id, count]) => total + count, 0\n    )\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -112,
+        -272
+      ],
+      "id": "dd34251a-5a91-442e-bfb4-f80b5f67fd62",
+      "name": "Clean Data Validation"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Analyzes 29,709 cleaned banking transactions, standardizes transaction types, summarizes transaction statuses, calculates total valid transaction value, and classifies missing, non-numeric, zero, and negative transaction amounts.\n\nconst records = $input.all().map(item => item.json);\n\nlet totalAmount = 0;\nlet validAmountCount = 0;\n\nlet missingAmounts = 0;\nlet nonNumericAmounts = 0;\nlet zeroAmounts = 0;\nlet negativeAmounts = 0;\n\nconst transactionTypes = {};\nconst transactionStatuses = {};\n\nfor (const row of records) {\n\n  // Standardize transaction types\n  const type = String(row.transaction_type || 'UNKNOWN')\n    .trim().toUpperCase();\n\n  transactionTypes[type] = (transactionTypes[type] || 0) + 1;\n\n  // Standardize transaction statuses\n  const status = String(row.status || 'MISSING')\n    .trim().toUpperCase();\n\n  transactionStatuses[status] =\n    (transactionStatuses[status] || 0) + 1;\n\n  // Classify transaction amounts\n  const rawAmount = row.amount;\n\n  if (\n    rawAmount === null ||\n    rawAmount === undefined ||\n    String(rawAmount).trim() === ''\n  ) {\n    missingAmounts++;\n  } else {\n    const amount = Number(rawAmount);\n\n    if (!Number.isFinite(amount)) {\n      nonNumericAmounts++;\n    } else if (amount === 0) {\n      zeroAmounts++;\n    } else if (amount < 0) {\n      negativeAmounts++;\n    } else {\n      totalAmount += amount;\n      validAmountCount++;\n    }\n  }\n}\n\n// Calculate transaction status percentages\nconst totalStatusTransactions = Object.values(transactionStatuses)\n  .reduce((sum, count) => sum + count, 0);\n\nconst statusPercentages = {};\n\nfor (const [status, count] of Object.entries(transactionStatuses)) {\n  statusPercentages[status] =\n    Number(((count / totalStatusTransactions) * 100).toFixed(2));\n}\n\n// Calculate completed transaction rate\nconst completedRate = Number(\n  ((transactionStatuses.COMPLETED || 0) /\n  totalStatusTransactions * 100).toFixed(2)\n);\n\nreturn [{\n  json: {\n    total_transactions: records.length,\n\n    valid_amount_transactions: validAmountCount,\n    missing_amounts: missingAmounts,\n    non_numeric_amounts: nonNumericAmounts,\n    zero_amounts: zeroAmounts,\n    negative_amounts: negativeAmounts,\n\n    total_invalid_amount_records:\n      missingAmounts + nonNumericAmounts +\n      zeroAmounts + negativeAmounts,\n\n    total_transaction_amount: Number(totalAmount.toFixed(2)),\n\n    transaction_type_breakdown: transactionTypes,\n\n    transaction_status_breakdown: transactionStatuses,\n    transaction_status_percentages: statusPercentages,\n    completed_transaction_rate: completedRate\n  }\n}];\n\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        64,
+        -192
+      ],
+      "id": "221af990-4316-4acb-84ee-bfbde2049a6a",
+      "name": "Transaction Analysis Summary"
+    },
+    {
+      "parameters": {
+        "jsCode": "//summarizes row-level quality checks (missing IDs, invalid amounts, dates, etc.).\n\nconst records = $input.all().map(item => item.json);\n\nconst total = records.length;\n\nconst countIssue = (issue) =>\n  records.filter(row => row.quality_issues?.includes(issue)).length;\n\nconst passed = records.filter(\n  row => row.quality_status === 'PASS'\n).length;\n\nconst failed = records.filter(\n  row => row.quality_status === 'FAIL'\n).length;\n\nreturn [{\n  json: {\n    total_transactions: total,\n    passed_transactions: passed,\n    failed_transactions: failed,\n    data_quality_score: Math.round((passed / total) * 100) + '%',\n    missing_customer_ids: countIssue('Missing customer ID'),\n    missing_amounts: countIssue('Missing amount'),\n    invalid_amounts: countIssue('Invalid amount'),\n    invalid_transaction_dates: countIssue('Invalid transaction date'),\n    duplicate_transaction_ids: countIssue('Duplicate transaction ID')\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -112,
+        -80
+      ],
+      "id": "a2f1aed3-9dcc-43c1-9964-ca6be9605ebc",
+      "name": "Data Quality Summary"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read/Write Files from Disk": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Data Quality Checks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Duplicate Investigation",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Cleaned Banking Transactions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Quarantine Dataset",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Final Data Quality Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cleaned Banking Transactions": {
+      "main": [
+        [
+          {
+            "node": "Clean Data Validation",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Transaction Analysis Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data Quality Checks": {
+      "main": [
+        [
+          {
+            "node": "Data Quality Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Investigation": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Summary code node",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Quarantine Review Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quarantine Dataset": {
+      "main": [
+        []
+      ]
+    },
+    "Clean Data Validation": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "54fb6dd3-66ca-47ed-9f84-257bfff6fb7c",
+  "meta": {
+    "instanceId": "15ed05b8f039e2fc818849709ebf59a0faf337bbc8106ab43e26819176889bad"
+  },
+  "nodeGroups": [],
+  "id": "Fqxg991ogaeJCYHC",
+  "tags": []
+}
